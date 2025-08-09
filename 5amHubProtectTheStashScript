@@ -1,0 +1,522 @@
+-- FiveAM Hub v1.1 (White Text, No Borders, Circular Peek Knob, Fixed Bounce, Full Script)
+-- Paste into your executor. Uses CoreGui.
+
+-- Services
+local CoreGui = game:GetService("CoreGui")
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+if not lp then return end
+
+-- Clean up previous GUIs
+if CoreGui:FindFirstChild("FiveAMHub") then CoreGui.FiveAMHub:Destroy() end
+if CoreGui:FindFirstChild("ToggleFiveAM") then CoreGui.ToggleFiveAM:Destroy() end
+
+-- === COLOR CONFIGURATION ===
+local COLORS = {
+    BaseBackground = Color3.fromRGB(40, 40, 45),        -- Dark Gray background
+    ToggleBackground = Color3.fromRGB(60, 60, 65),      -- Toggle backgrounds
+    ToggleBorder = Color3.fromRGB(190, 150, 230),       -- Purple accent (used for highlights)
+    NotificationBackground = Color3.fromRGB(30, 30, 35),-- Notification BG
+    NotificationText = Color3.fromRGB(255, 255, 255),   -- Notification text (white)
+    TitleText = Color3.fromRGB(255, 255, 255),          -- Title text white
+    ButtonText = Color3.fromRGB(255, 255, 255),         -- Button text white
+    ToggleText = Color3.fromRGB(255, 255, 255),         -- Toggle labels white
+    ToggleStateText = Color3.fromRGB(255, 255, 255),    -- State text white
+    CloseBtnText = Color3.fromRGB(255, 255, 255),       -- Close X white
+}
+
+-- === CONSTANTS ===
+local FONT_MAIN = Enum.Font.GothamSemibold
+local FONT_BOLD = Enum.Font.GothamBold
+
+local MAIN_WIDTH, MAIN_HEIGHT = 560, 400
+local TOGGLE_SIZE = 64
+local TOGGLE_MARGIN_X = 12
+
+local MIN_FOV = 1
+local MAX_FOV = 50
+
+-- === STATE ===
+local STATE = {
+    Aimbot = false,
+    ESP = false,
+    FOVEnabled = false,
+    FOVRadius = 25
+}
+
+-- Find mob folder in workspace (Mobs/Enemies/NPCs)
+local function getMobFolder()
+    local candidates = {"Mobs", "Enemies", "NPCs"}
+    for _, name in ipairs(candidates) do
+        local f = Workspace:FindFirstChild(name)
+        if f and f:IsA("Folder") then return f end
+    end
+    return Workspace
+end
+local MobFolder = getMobFolder()
+
+-- === GUI CREATION ===
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "FiveAMHub"
+ScreenGui.Parent = CoreGui
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+-- Main Frame
+local Frame = Instance.new("Frame", ScreenGui)
+Frame.Name = "MainFrame"
+Frame.Size = UDim2.new(0, MAIN_WIDTH, 0, MAIN_HEIGHT)
+Frame.Position = UDim2.new(0.5, -MAIN_WIDTH/2, 0.5, -MAIN_HEIGHT/2)
+Frame.BackgroundColor3 = COLORS.BaseBackground
+Frame.BorderSizePixel = 0
+Frame.Active = true
+Frame.Draggable = true
+
+local FrameCorner = Instance.new("UICorner", Frame)
+FrameCorner.CornerRadius = UDim.new(0, 12)
+
+-- THICK LIGHT PURPLE BORDER AROUND GUI (user requested)
+local FrameStroke = Instance.new("UIStroke", Frame)
+FrameStroke.Color = COLORS.ToggleBorder
+FrameStroke.Thickness = 6
+FrameStroke.Transparency = 0
+
+-- Header
+local Header = Instance.new("Frame", Frame)
+Header.Size = UDim2.new(1, 0, 0, 64)
+Header.Position = UDim2.new(0, 0, 0, 0)
+Header.BackgroundTransparency = 1
+
+local Title = Instance.new("TextLabel", Header)
+Title.Text = "5AM Hub — Aimbot & ESP"
+Title.Font = FONT_MAIN
+Title.TextSize = 20
+Title.TextColor3 = COLORS.TitleText
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.BackgroundTransparency = 1
+Title.Position = UDim2.new(0, 20, 0, 18)
+Title.Size = UDim2.new(1, -140, 1, -18)
+
+-- Close button (round X) with light purple thin border (squircle)
+local CloseBtn = Instance.new("TextButton", Header)
+CloseBtn.Size = UDim2.new(0, 40, 0, 40)
+CloseBtn.Position = UDim2.new(1, -60, 0, 12)
+CloseBtn.BackgroundColor3 = COLORS.BaseBackground
+CloseBtn.Text = "X"
+CloseBtn.Font = FONT_BOLD
+CloseBtn.TextSize = 20
+CloseBtn.TextColor3 = COLORS.CloseBtnText
+local CloseCorner = Instance.new("UICorner", CloseBtn)
+CloseCorner.CornerRadius = UDim.new(1, 0)
+-- thin purple border for the X button (squircle border)
+local CloseStroke = Instance.new("UIStroke", CloseBtn)
+CloseStroke.Color = COLORS.ToggleBorder
+CloseStroke.Thickness = 1.4
+CloseStroke.Transparency = 0
+
+-- Body container (inset and clips descendants to prevent peeking during tween)
+local Body = Instance.new("Frame", Frame)
+Body.Size = UDim2.new(1, -40, 1, -112)  -- inset 20px left and right
+Body.Position = UDim2.new(0, 20, 0, 80)
+Body.BackgroundTransparency = 1
+Body.ClipsDescendants = true
+
+-- === Notification helper (slides from top center) with purple border ===
+local function notify(text, duration)
+    duration = duration or 2.2
+    local notif = Instance.new("Frame", ScreenGui)
+    notif.Size = UDim2.new(0, 420, 0, 44)
+    notif.Position = UDim2.new(0.5, -210, -0.12, 0) -- start above view
+    notif.BackgroundColor3 = COLORS.NotificationBackground
+    notif.BorderSizePixel = 0
+    notif.ZIndex = 9999
+
+    local nCorner = Instance.new("UICorner", notif)
+    nCorner.CornerRadius = UDim.new(0, 8)
+
+    -- light purple thin border stroke
+    local notifStroke = Instance.new("UIStroke", notif)
+    notifStroke.Color = COLORS.ToggleBorder
+    notifStroke.Thickness = 1.4
+    notifStroke.Transparency = 0
+
+    local nLabel = Instance.new("TextLabel", notif)
+    nLabel.Size = UDim2.new(1, -12, 1, 0)
+    nLabel.Position = UDim2.new(0, 6, 0, 0)
+    nLabel.BackgroundTransparency = 1
+    nLabel.Font = FONT_MAIN
+    nLabel.TextSize = 16
+    nLabel.TextColor3 = COLORS.NotificationText
+    nLabel.Text = tostring(text)
+    nLabel.TextXAlignment = Enum.TextXAlignment.Center
+
+    TweenService:Create(notif, TweenInfo.new(0.22, Enum.EasingStyle.Quad), {Position = UDim2.new(0.5, -210, 0.09, 0)}):Play()
+    task.delay(duration, function()
+        TweenService:Create(notif, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {Position = UDim2.new(0.5, -210, 0.12, -28), BackgroundTransparency = 1}):Play()
+        task.wait(0.28)
+        notif:Destroy()
+    end)
+end
+
+-- === Toggle row creation (no strokes; text white) ===
+local function createToggleRow(parent, labelText, y)
+    local btn = Instance.new("TextButton", parent)
+    btn.Size = UDim2.new(1, 0, 0, 56)
+    btn.Position = UDim2.new(0, 0, 0, y)
+    btn.BackgroundColor3 = COLORS.ToggleBackground
+    btn.AutoButtonColor = true
+    btn.Font = FONT_MAIN
+    btn.TextSize = 18
+    btn.TextColor3 = COLORS.ToggleText
+    btn.Text = labelText .. " [OFF]"
+    btn.Name = labelText .. "_ToggleBtn"
+
+    local corner = Instance.new("UICorner", btn)
+    corner.CornerRadius = UDim.new(0, 10)
+    -- NO UIStroke here (no borders)
+
+    local stateLabel = Instance.new("TextLabel", btn)
+    stateLabel.Size = UDim2.new(0, 96, 0, 28)
+    stateLabel.Position = UDim2.new(1, -106, 0.5, -14)
+    stateLabel.BackgroundTransparency = 1
+    stateLabel.Font = FONT_MAIN
+    stateLabel.TextSize = 16
+    stateLabel.TextColor3 = COLORS.ToggleStateText
+    stateLabel.Text = "OFF"
+    stateLabel.Name = "StateLabel"
+
+    -- Bounce tween fixer: store references so quick clicks won't stack/overflow
+    local isBouncing = false
+    local function bounce()
+        if isBouncing then return end
+        isBouncing = true
+
+        local orig = btn.Size
+        local upTween = TweenService:Create(btn, TweenInfo.new(0.09, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Size = UDim2.new(orig.X.Scale, orig.X.Offset + 6, orig.Y.Scale, orig.Y.Offset - 6)
+        })
+        local downTween = TweenService:Create(btn, TweenInfo.new(0.09, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Size = orig
+        })
+
+        upTween:Play()
+        upTween.Completed:Connect(function()
+            downTween:Play()
+        end)
+        downTween.Completed:Connect(function()
+            isBouncing = false
+        end)
+    end
+
+    return btn, stateLabel, bounce
+end
+
+-- Build toggles
+local aimbotRow, aimbotState, bounceAimbot = createToggleRow(Body, "Aimbot", 0)
+local fovRow, fovState, bounceFov = createToggleRow(Body, "FOV Circle", 72)
+local espRow, espState, bounceEsp = createToggleRow(Body, "ESP", 144)
+
+-- === Slider ===
+local sliderLabel = Instance.new("TextLabel", Body)
+sliderLabel.Size = UDim2.new(1, 0, 0, 22)
+sliderLabel.Position = UDim2.new(0, 0, 0, 216)
+sliderLabel.BackgroundTransparency = 1
+sliderLabel.Font = FONT_MAIN
+sliderLabel.TextSize = 14
+sliderLabel.TextColor3 = COLORS.ToggleText
+sliderLabel.TextXAlignment = Enum.TextXAlignment.Left
+sliderLabel.Text = "FOV Radius: " .. tostring(STATE.FOVRadius)
+
+local sliderBg = Instance.new("Frame", Body)
+sliderBg.Size = UDim2.new(1, 0, 0, 12)
+sliderBg.Position = UDim2.new(0, 0, 0, 246)
+sliderBg.BackgroundColor3 = COLORS.ToggleBackground
+sliderBg.ClipsDescendants = true
+local sliderCorner = Instance.new("UICorner", sliderBg)
+sliderCorner.CornerRadius = UDim.new(0, 6)
+
+local sliderFill = Instance.new("Frame", sliderBg)
+sliderFill.Size = UDim2.new((STATE.FOVRadius - MIN_FOV) / (MAX_FOV - MIN_FOV), 0, 1, 0)
+sliderFill.BackgroundColor3 = COLORS.ToggleBorder
+local fillCorner = Instance.new("UICorner", sliderFill)
+fillCorner.CornerRadius = UDim.new(0, 6)
+
+-- Knob: white circular peek knob (Frame so mobile touch area is smooth)
+local knob = Instance.new("Frame", sliderBg)
+knob.Size = UDim2.new(0, 28, 0, 28) -- slightly bigger to peek beyond bar
+knob.AnchorPoint = Vector2.new(0.5, 0.5)
+knob.Position = UDim2.new(sliderFill.Size.X.Scale, 0, 0.5, 0)
+knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255) -- white knob
+local knobCorner = Instance.new("UICorner", knob)
+knobCorner.CornerRadius = UDim.new(1, 0)
+
+-- === Drawing FOV circle (if available) ===
+local DrawingAvailable, fovCircle = pcall(function() return Drawing.new("Circle") end)
+if DrawingAvailable and fovCircle then
+    fovCircle.Color = COLORS.ToggleBorder
+    fovCircle.Thickness = 2
+    fovCircle.NumSides = 100
+    fovCircle.Filled = false
+    fovCircle.Visible = false
+    fovCircle.Radius = STATE.FOVRadius * 6
+end
+
+-- === ESP highlight management ===
+local highlights = {}
+local function refreshESP()
+    for m, h in pairs(highlights) do
+        if h and h.Parent then
+            pcall(function() h:Destroy() end)
+        end
+        highlights[m] = nil
+    end
+    if not STATE.ESP then return end
+    for _, model in ipairs(MobFolder:GetChildren()) do
+        if model:IsA("Model") and model:FindFirstChild("Humanoid") and model:FindFirstChild("Head") then
+            local lowerName = model.Name:lower()
+            if lowerName:find("police") or lowerName:find("officer") or lowerName:find("female") or lowerName:find("male") then
+                local ok, hl = pcall(function()
+                    local h = Instance.new("Highlight")
+                    h.Name = "FiveAM_HL"
+                    h.Adornee = model
+                    h.FillColor = Color3.fromRGB(255, 0, 0)
+                    h.OutlineColor = Color3.fromRGB(255, 255, 255)
+                    h.FillTransparency = 0.5
+                    h.OutlineTransparency = 0
+                    h.Parent = model
+                    return h
+                end)
+                if ok and hl then highlights[model] = hl end
+            end
+        end
+    end
+end
+
+-- === Aimbot helper: get closest head within FOV radius ===
+local function getClosestHeadInFOV()
+    local cam = Workspace.CurrentCamera
+    local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+    local best, bestDist = nil, math.huge
+    for _, model in ipairs(MobFolder:GetChildren()) do
+        if model:IsA("Model") and model:FindFirstChild("Head") and model:FindFirstChild("Humanoid") and model.Humanoid.Health > 0 then
+            local screenPos, onScreen = cam:WorldToViewportPoint(model.Head.Position)
+            if onScreen then
+                local sv = Vector2.new(screenPos.X, screenPos.Y)
+                local dist = (sv - center).Magnitude
+                if dist < (STATE.FOVRadius * 6) and dist < bestDist then
+                    bestDist = dist
+                    best = model.Head
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- === Main render loop (FOV drawing, aimbot camera lock, cleanup) ===
+RunService.RenderStepped:Connect(function()
+    local cam = Workspace.CurrentCamera
+    if DrawingAvailable and fovCircle then
+        fovCircle.Visible = STATE.FOVEnabled
+        fovCircle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+        fovCircle.Radius = STATE.FOVRadius * 6
+    end
+
+    if STATE.Aimbot then
+        local head = getClosestHeadInFOV()
+        if head then
+            cam.CFrame = CFrame.new(cam.CFrame.Position, head.Position)
+        end
+    end
+
+    -- Cleanup dead highlights
+    for model, hl in pairs(highlights) do
+        if not model.Parent or (model:FindFirstChild("Humanoid") and model.Humanoid.Health <= 0) then
+            pcall(function()
+                if hl and hl.Parent then hl:Destroy() end
+            end)
+            highlights[model] = nil
+        end
+    end
+end)
+
+-- === Toggle setter functions (setFOV first so setAimbot can call it) ===
+local function setFOV(on)
+    STATE.FOVEnabled = on
+    fovRow.Text = "FOV Circle [" .. (on and "ON" or "OFF") .. "]"
+    fovState.Text = on and "ON" or "OFF"
+    bounceFov()
+    notify("FOV " .. (on and "Enabled" or "Disabled"))
+    sliderBg.Visible = on
+    sliderLabel.Visible = on
+    knob.Visible = on
+    if DrawingAvailable and fovCircle then fovCircle.Visible = on end
+end
+
+local function setAimbot(on)
+    STATE.Aimbot = on
+    aimbotRow.Text = "Aimbot [" .. (on and "ON" or "OFF") .. "]"
+    aimbotState.Text = on and "ON" or "OFF"
+    bounceAimbot()
+    notify("Aimbot " .. (on and "Enabled" or "Disabled"))
+    if on and not STATE.FOVEnabled then
+        setFOV(true)
+    end
+end
+
+local function setESP(on)
+    STATE.ESP = on
+    espRow.Text = "ESP [" .. (on and "ON" or "OFF") .. "]"
+    espState.Text = on and "ON" or "OFF"
+    bounceEsp()
+    notify("ESP " .. (on and "Enabled" or "Disabled"))
+    refreshESP()
+end
+
+-- Connect toggles
+aimbotRow.MouseButton1Click:Connect(function()
+    setAimbot(not STATE.Aimbot)
+end)
+fovRow.MouseButton1Click:Connect(function()
+    setFOV(not STATE.FOVEnabled)
+end)
+espRow.MouseButton1Click:Connect(function()
+    setESP(not STATE.ESP)
+end)
+
+-- === Slider input handling (touch & mouse) ===
+local dragging = false
+local function updateSlider(absX)
+    local pos = sliderBg.AbsolutePosition
+    local size = sliderBg.AbsoluteSize
+    local rel = math.clamp((absX - pos.X) / size.X, 0, 1)
+    STATE.FOVRadius = math.floor(MIN_FOV + (MAX_FOV - MIN_FOV) * rel + 0.5)
+    sliderFill.Size = UDim2.new(rel, 0, 1, 0)
+    knob.Position = UDim2.new(rel, 0, 0.5, 0)
+    sliderLabel.Text = "FOV Radius: " .. tostring(STATE.FOVRadius)
+    if DrawingAvailable and fovCircle then fovCircle.Radius = STATE.FOVRadius * 6 end
+end
+
+-- detect touch/mouse on knob (we use UserInputService so mobile works)
+knob.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+    end
+end)
+knob.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        updateSlider(input.Position.X)
+    end
+end)
+
+sliderBg.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        updateSlider(input.Position.X)
+    end
+end)
+
+-- Initialize slider visibility (off by default)
+sliderBg.Visible = STATE.FOVEnabled
+sliderLabel.Visible = STATE.FOVEnabled
+knob.Visible = STATE.FOVEnabled
+
+-- === Transformation animation & Toggle GUI ===
+local function getToggleTargetPixels()
+    local viewport = Workspace.CurrentCamera.ViewportSize
+    local tx = TOGGLE_MARGIN_X
+    local ty = math.floor(viewport.Y/2 - (TOGGLE_SIZE/2))
+    return tx, ty
+end
+
+-- Toggle GUI (squircle)
+local ToggleGui = Instance.new("ScreenGui", CoreGui)
+ToggleGui.Name = "ToggleFiveAM"
+ToggleGui.ResetOnSpawn = false
+
+local ToggleBtn = Instance.new("TextButton", ToggleGui)
+ToggleBtn.Size = UDim2.new(0, TOGGLE_SIZE, 0, TOGGLE_SIZE)
+ToggleBtn.Position = UDim2.new(0, TOGGLE_MARGIN_X, 0.5, -TOGGLE_SIZE/2)
+ToggleBtn.AnchorPoint = Vector2.new(0, 0.5)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 55)
+ToggleBtn.Text = ""
+ToggleBtn.Visible = false
+ToggleBtn.AutoButtonColor = false
+ToggleBtn.Active = true
+ToggleBtn.Draggable = true
+
+local Img = Instance.new("ImageLabel", ToggleBtn)
+Img.Size = UDim2.new(1,0,1,0); Img.Position = UDim2.new(0,0,0,0)
+Img.BackgroundTransparency = 1
+Img.Image = "rbxassetid://74348737665014"
+Img.ImageTransparency = 0
+
+-- Light purple border for toggle (no rainbow)
+local Glow = Instance.new("UIStroke", ToggleBtn)
+Glow.Thickness = 6
+Glow.Transparency = 0.12
+Glow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+Glow.Color = COLORS.ToggleBorder
+
+-- minimize to toggle (tween then hide main & show toggle) - ensure Body.ClipsDescendants = true so nothing peeks
+local function minimizeToToggle()
+    local tx, ty = getToggleTargetPixels()
+    Body.ClipsDescendants = true
+    ToggleBtn.Visible = false
+    -- tween to pixel coords
+    local tweenOut = TweenService:Create(Frame, TweenInfo.new(0.36, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+        Size = UDim2.new(0, TOGGLE_SIZE, 0, TOGGLE_SIZE),
+        Position = UDim2.new(0, tx, 0, ty)
+    })
+    tweenOut:Play()
+    tweenOut.Completed:Wait()
+    ScreenGui.Enabled = false
+    ToggleBtn.Visible = true
+    notify("GUI Minimized")
+end
+
+-- maximize from toggle (place frame at toggle pixel pos then tween to center)
+local function maximizeFromToggle()
+    ScreenGui.Enabled = true
+    local tx, ty = getToggleTargetPixels()
+    -- place frame at toggle pixel position/size so no peek
+    Frame.Size = UDim2.new(0, TOGGLE_SIZE, 0, TOGGLE_SIZE)
+    Frame.Position = UDim2.new(0, tx, 0, ty)
+    ToggleBtn.Visible = false
+    Body.ClipsDescendants = true
+    local tweenIn = TweenService:Create(Frame, TweenInfo.new(0.36, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Size = UDim2.new(0, MAIN_WIDTH, 0, MAIN_HEIGHT),
+        Position = UDim2.new(0.5, -MAIN_WIDTH/2, 0.5, -MAIN_HEIGHT/2)
+    })
+    tweenIn:Play()
+    tweenIn.Completed:Wait()
+    Body.ClipsDescendants = true
+    notify("GUI Opened")
+end
+
+-- connect close & toggle
+CloseBtn.MouseButton1Click:Connect(function() minimizeToToggle() end)
+ToggleBtn.MouseButton1Click:Connect(function() maximizeFromToggle() end)
+
+-- Start visible
+ScreenGui.Enabled = true
+ToggleBtn.Visible = false
+
+-- Refresh ESP when mob folder changes
+MobFolder.ChildAdded:Connect(function() if STATE.ESP then refreshESP() end end)
+MobFolder.ChildRemoved:Connect(function() if STATE.ESP then refreshESP() end end)
+
+-- Boot notification (modified per request)
+notify("Welcome To 5amHub")
+
+-- End of script
